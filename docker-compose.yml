@@ -1,0 +1,49 @@
+# 로컬 개발용. 비밀번호는 개발용 값이며 Azure에서는 Key Vault로 관리한다.
+services:
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: nutrition
+      POSTGRES_PASSWORD: nutrition_pw
+      POSTGRES_DB: nutrition
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nutrition -d nutrition"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  food_service:
+    build: ./food_service
+    environment:
+      DATABASE_URL: postgresql://nutrition:nutrition_pw@db:5432/nutrition
+    ports:
+      - "8001:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  nutrition_service:
+    build: ./nutrition_service
+    environment:
+      DATABASE_URL: postgresql://nutrition:nutrition_pw@db:5432/nutrition
+    ports:
+      - "8002:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  gateway:
+    build: ./gateway
+    environment:
+      FOOD_SERVICE_URL: http://food_service:8000
+      NUTRITION_SERVICE_URL: http://nutrition_service:8000
+    ports:
+      - "8000:8000"
+    depends_on:
+      - food_service
+      - nutrition_service
+
+volumes:
+  pgdata:
