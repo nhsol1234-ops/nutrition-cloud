@@ -1,0 +1,4 @@
+httpx==0.27.*
+psycopg2-binary==2.9.*
+azure-storage-blob==12.*
+azure-storage-queue==12.*

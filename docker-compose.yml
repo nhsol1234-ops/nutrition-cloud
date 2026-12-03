@@ -1,4 +1,5 @@
-# 로컬 개발용. 비밀번호는 개발용 값이며 Azure에서는 Key Vault로 관리한다.
+# 로컬 개발용. 비밀번호/키는 개발용 값이며 Azure에서는 Key Vault로 관리한다.
+# azurite = Azure Blob/Queue Storage 에뮬레이터 (연결 문자열은 Microsoft 가 공개한 개발용 고정값)
 services:
   db:
     image: postgres:15
@@ -14,17 +15,24 @@ services:
       timeout: 3s
       retries: 10
 
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite
+    command: azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --skipApiVersionCheck --loose
+    volumes:
+      - azuritedata:/data
+
   food_service:
     build: ./food_service
     environment:
       DATABASE_URL: postgresql://nutrition:nutrition_pw@db:5432/nutrition
-      AZURE_VISION_ENDPOINT: ${AZURE_VISION_ENDPOINT:-}
-      AZURE_VISION_KEY: ${AZURE_VISION_KEY:-}
+      AZURE_STORAGE_CONNECTION_STRING: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;QueueEndpoint=http://azurite:10001/devstoreaccount1;"
     ports:
       - "8001:8000"
     depends_on:
       db:
         condition: service_healthy
+      azurite:
+        condition: service_started
 
   nutrition_service:
     build: ./nutrition_service
@@ -35,6 +43,20 @@ services:
     depends_on:
       db:
         condition: service_healthy
+
+  ocr_worker:
+    build: ./ocr_worker
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://nutrition:nutrition_pw@db:5432/nutrition
+      AZURE_STORAGE_CONNECTION_STRING: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;QueueEndpoint=http://azurite:10001/devstoreaccount1;"
+      AZURE_VISION_ENDPOINT: ${AZURE_VISION_ENDPOINT:-}
+      AZURE_VISION_KEY: ${AZURE_VISION_KEY:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      azurite:
+        condition: service_started
 
   gateway:
     build: ./gateway
@@ -49,3 +71,4 @@ services:
 
 volumes:
   pgdata:
+  azuritedata:

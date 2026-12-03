@@ -1,11 +1,15 @@
 import os
+import uuid
 from contextlib import contextmanager, asynccontextmanager
 from typing import Optional
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+
+from . import off, storage
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 
@@ -24,7 +28,22 @@ CREATE TABLE IF NOT EXISTS foods (
     source         TEXT NOT NULL DEFAULT 'manual',
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS ocr_jobs (
+    id          TEXT PRIMARY KEY,
+    barcode     TEXT NOT NULL,
+    blob_name   TEXT,
+    status      TEXT NOT NULL DEFAULT 'queued',   -- queued | processing | done | failed
+    draft       JSONB,
+    missing     JSONB,
+    raw_lines   JSONB,
+    error       TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 """
+
+IMAGE_TYPES = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/bmp": "bmp"}
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 
 @contextmanager
@@ -78,6 +97,7 @@ def health_db():
     return {"service": "food_service", "db": "ok"}
 
 
+# ---------------- 식품 등록/조회 ----------------
 @app.post("/foods", status_code=201)
 def upsert_food(food: FoodIn):
     """식품 저장. 같은 바코드가 있으면 덮어쓴다 (OCR 결과를 사용자가 수정해 다시 저장하는 경우)."""
@@ -119,24 +139,17 @@ def list_foods(limit: int = 50):
 
 
 # ---------------- 바코드 조회: DB 캐시 -> 외부 API -> (없으면) OCR 안내 ----------------
-from fastapi.responses import JSONResponse  # noqa: E402
-
-from . import off  # noqa: E402
-
-
 @app.get("/lookup/{barcode}")
 def lookup(barcode: str):
     if not barcode.isdigit() or not (6 <= len(barcode) <= 20):
         raise HTTPException(status_code=422, detail="바코드는 숫자 6~20자리여야 합니다")
 
-    # 1) 이미 저장된 식품이면 바로 반환
     with db() as cur:
         cur.execute("SELECT * FROM foods WHERE barcode = %s", (barcode,))
         row = cur.fetchone()
     if row:
         return {"found": True, "from": "db", "food": row}
 
-    # 2) 외부 API(Open Food Facts) 조회
     try:
         result = off.fetch_from_off(barcode)
     except off.OffError as e:
@@ -144,52 +157,57 @@ def lookup(barcode: str):
             "found": False, "need_ocr": False,
             "message": f"외부 API 조회에 실패했습니다. 잠시 후 다시 시도하세요. ({e})"})
 
-    # 3) 없으면 영양성분표 촬영(OCR)으로 등록하도록 안내
     if result is None:
         return JSONResponse(status_code=404, content={
             "found": False, "need_ocr": True,
             "message": "외부 API에 정보가 없습니다. 영양성분표를 촬영해 등록해 주세요."})
 
     food, basis = result
-    # 4) 다음 조회부터는 DB에서 바로 쓰도록 저장
     saved = upsert_food(FoodIn(**food))
     return {"found": True, "from": "api", "basis": basis, "food": saved}
 
 
-# ---------------- OCR: 영양성분표 사진 -> 초안 (저장은 사용자 확인 후 POST /foods) ----------------
-from fastapi import File, Form, UploadFile  # noqa: E402
-
-from . import ocr  # noqa: E402
-
-MAX_IMAGE_BYTES = 10 * 1024 * 1024
-
-
-@app.post("/ocr")
-def ocr_label(
+# ---------------- OCR 작업: 접수만 하고, 실제 분석은 ocr_worker 가 비동기로 처리 ----------------
+@app.post("/ocr/jobs", status_code=202)
+def create_ocr_job(
     barcode: str = Form(..., description="등록할 제품의 바코드 번호(숫자)"),
-    image: UploadFile = File(..., description="영양성분표 사진 (jpg/png)"),
+    image: UploadFile = File(..., description="영양성분표 사진 (jpg/png/webp)"),
 ):
-    """사진에서 영양소를 읽어 '초안'만 돌려준다. 값을 확인·수정한 뒤 POST /foods 로 저장한다."""
+    """사진을 저장하고 분석 작업을 대기열에 넣는다. 결과는 GET /ocr/jobs/{job_id} 로 확인한다."""
     if not barcode.isdigit() or not (6 <= len(barcode) <= 20):
         raise HTTPException(status_code=422, detail="바코드는 숫자 6~20자리여야 합니다")
-    if not (image.content_type or "").startswith("image/"):
-        raise HTTPException(status_code=415, detail="이미지 파일만 올릴 수 있습니다")
+    ext = IMAGE_TYPES.get((image.content_type or "").lower())
+    if not ext:
+        raise HTTPException(status_code=415, detail="JPG, PNG, WEBP 사진만 올릴 수 있습니다")
     data = image.file.read(MAX_IMAGE_BYTES + 1)
     if len(data) > MAX_IMAGE_BYTES:
         raise HTTPException(status_code=413, detail="이미지는 10MB 이하여야 합니다")
 
+    job_id = uuid.uuid4().hex
+    blob_name = f"{job_id}.{ext}"
     try:
-        lines = ocr.azure_read_lines(data)
-    except ocr.OcrNotConfigured as e:
+        storage.upload_photo(blob_name, data, image.content_type)
+        with db() as cur:
+            cur.execute("INSERT INTO ocr_jobs (id, barcode, blob_name) VALUES (%s, %s, %s)",
+                        (job_id, barcode, blob_name))
+        storage.enqueue(job_id, blob_name)
+    except storage.StorageNotConfigured as e:
         raise HTTPException(status_code=503, detail=str(e))
-    except ocr.OcrError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+    except Exception as e:
+        storage.delete_photo(blob_name)
+        with db() as cur:
+            cur.execute("UPDATE ocr_jobs SET status='failed', error=%s, updated_at=now() WHERE id=%s",
+                        (f"접수 실패: {e}"[:300], job_id))
+        raise HTTPException(status_code=502, detail=f"사진을 저장소에 올리지 못했습니다: {e}")
+    return {"job_id": job_id, "status": "queued"}
 
-    parsed = ocr.parse_label(lines)
-    draft = {"barcode": barcode, "name": "", "serving_desc": parsed["serving_desc"],
-             **parsed["values"], "source": "ocr"}
-    return {
-        "draft": draft,                 # name 과 비어 있는(null) 값을 채워서 POST /foods 로 보내면 저장된다
-        "missing": parsed["missing"],   # 못 읽은 항목
-        "raw_lines": lines,             # 읽은 글자 전체 (디버깅/확인용)
-    }
+
+@app.get("/ocr/jobs/{job_id}")
+def get_ocr_job(job_id: str):
+    with db() as cur:
+        cur.execute("""SELECT id, barcode, status, draft, missing, raw_lines, error, created_at, updated_at
+                       FROM ocr_jobs WHERE id = %s""", (job_id,))
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다")
+    return row

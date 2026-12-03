@@ -20,7 +20,7 @@ def azure_read_lines(image_bytes: bytes) -> list:
     endpoint = os.environ.get("AZURE_VISION_ENDPOINT", "").strip()
     key = os.environ.get("AZURE_VISION_KEY", "").strip()
     if not endpoint or not key:
-        raise OcrNotConfigured("AZURE_VISION_ENDPOINT / AZURE_VISION_KEY 가 설정되지 않았습니다")
+        raise OcrNotConfigured("OCR 서비스(AZURE_VISION_ENDPOINT / AZURE_VISION_KEY)가 설정되지 않았습니다")
     try:
         r = httpx.post(
             f"{endpoint.rstrip('/')}/computervision/imageanalysis:analyze",
@@ -37,10 +37,8 @@ def azure_read_lines(image_bytes: bytes) -> list:
     return [ln["text"] for b in blocks for ln in b.get("lines", [])]
 
 
-# ---------------- 파서 ----------------
 _NUM = r"(\d+(?:\.\d+)?)"
 _NUMT = r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"  # 1,500 처럼 천 단위 쉼표 허용
-# 이름 -> (필드, 허용 단위). 트랜스지방/포화지방이 '지방'으로 잘못 잡히지 않게 한다.
 _FIELDS = {
     "carbs_g": r"탄수화물",
     "sugar_g": r"당류",
@@ -60,7 +58,6 @@ def _to_unit(value: float, unit: str, want: str) -> float:
 def parse_label(lines: list) -> dict:
     """글자 줄 목록 -> 영양소 dict. 못 읽은 항목은 None 으로 두고 missing 에 모은다."""
     flat = re.sub(r"\s+", "", "\n".join(lines)).lower()
-
     out = {k: None for k in ("calories", *_FIELDS)}
 
     # 칼로리: 표 아래 '2,000kcal 기준' 문구는 제외
