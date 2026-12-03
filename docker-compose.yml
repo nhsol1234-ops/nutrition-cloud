@@ -18,6 +18,8 @@ services:
     build: ./food_service
     environment:
       DATABASE_URL: postgresql://nutrition:nutrition_pw@db:5432/nutrition
+      AZURE_VISION_ENDPOINT: ${AZURE_VISION_ENDPOINT:-}
+      AZURE_VISION_KEY: ${AZURE_VISION_KEY:-}
     ports:
       - "8001:8000"
     depends_on:
