@@ -58,6 +58,15 @@
   .meal:first-child { border-top:0; }
   .empty { color:var(--muted); font-size:14px; }
   .hint { font-size:12px; color:var(--muted); margin-top:4px; }
+  .btnrow { display:flex; gap:8px; flex-wrap:wrap; }
+  .scan { margin-top:12px; }
+  .scanframe { position:relative; border-radius:10px; overflow:hidden; background:#000; }
+  .scan video { display:block; width:100%; max-height:340px; object-fit:cover; }
+  .scanline { position:absolute; left:8%; right:8%; top:50%; height:2px;
+              background:rgba(255,90,70,.9); box-shadow:0 0 8px rgba(255,90,70,.9); pointer-events:none; }
+  .datebar { display:flex; gap:8px; align-items:center; margin:0 0 12px; }
+  .datebar input { flex:1; width:auto; }
+  .chartbox { position:relative; height:260px; }
 </style>
 </head>
 <body>
@@ -68,6 +77,7 @@
   <!-- 1. 사용자 -->
   <section class="card" id="userCard">
     <h2><span class="step">1</span>내 정보와 목표</h2>
+    <div class="meta" id="whoami" style="margin:-4px 0 10px"></div>
     <div class="grid">
       <div><label for="uName">이름</label><input id="uName" placeholder="이름"></div>
       <div><label for="uSex">성별</label>
@@ -83,10 +93,15 @@
         <select id="uGoal">
           <option value="diet">다이어트</option><option value="maintain" selected>유지</option>
           <option value="bulk">벌크업</option></select></div>
+      <div id="pinWrap"><label for="uPin">PIN (숫자 4~6자리)</label>
+        <input id="uPin" type="password" inputmode="numeric" maxlength="6" autocomplete="current-password" placeholder="••••"></div>
     </div>
+    <div class="hint" id="authHint">이미 가입했다면 <b>이름과 PIN만</b> 넣고 로그인하세요. 처음이면 정보를 모두 넣고 <b>가입하기</b>를 누르세요. 다른 기기에서도 같은 이름과 PIN으로 로그인하면 기록이 이어져요.</div>
     <div class="row" style="margin-top:12px">
-      <button id="saveUser">저장</button>
-      <button class="ghost" id="newUser">새 사용자로 시작</button>
+      <button id="loginBtn">로그인</button>
+      <button class="ghost" id="signupBtn">가입하기</button>
+      <button id="saveUser">정보 저장</button>
+      <button class="ghost" id="logoutBtn">로그아웃</button>
     </div>
     <div id="userMsg" class="msg hidden"></div>
   </section>
@@ -98,6 +113,19 @@
       <div class="grow"><label for="barcode">바코드 번호 (숫자)</label>
         <input id="barcode" inputmode="numeric" placeholder="예: 8801073211520"></div>
       <button id="lookup">조회</button>
+    </div>
+    <div class="btnrow" style="margin-top:10px">
+      <button class="ghost" id="scanBtn">📷 카메라로 바코드 스캔</button>
+    </div>
+    <div id="scanBox" class="scan hidden">
+      <div class="scanframe">
+        <video id="scanVideo" playsinline muted autoplay></video>
+        <div class="scanline"></div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <div class="meta grow" id="scanHint">바코드를 화면 가운데 선에 맞춰 주세요.</div>
+        <button class="ghost small" id="scanStop">닫기</button>
+      </div>
     </div>
     <div id="lookupMsg" class="msg hidden"></div>
 
@@ -115,12 +143,13 @@
 
     <!-- API에 없을 때: 사진(OCR) 또는 직접 입력 -->
     <div id="regBox" class="hidden" style="margin-top:14px">
-      <div class="meta" style="margin-bottom:8px">영양성분표 사진을 올리면 글자를 읽어 채워 줍니다. 읽은 값은 꼭 확인하고 고쳐 주세요.</div>
-      <div class="row">
-        <div class="grow"><label for="photo">영양성분표 사진</label>
-          <input id="photo" type="file" accept="image/*"></div>
-        <button class="ghost" id="runOcr">사진에서 읽기</button>
+      <div class="meta" style="margin-bottom:8px">영양성분표를 찍거나 사진을 고르면 글자를 읽어 채워 줍니다. 읽은 값은 꼭 확인하고 고쳐 주세요.</div>
+      <div class="btnrow">
+        <button id="shootBtn">📷 성분표 촬영</button>
+        <button class="ghost" id="albumBtn">앨범에서 선택</button>
       </div>
+      <input id="photoCam" type="file" accept="image/*" capture="environment" class="hidden">
+      <input id="photoFile" type="file" accept="image/*" class="hidden">
       <div id="ocrMsg" class="msg hidden"></div>
       <div class="grid" style="margin-top:12px">
         <div style="grid-column:1/-1"><label for="rName">제품명 *</label><input id="rName"></div>
@@ -143,13 +172,30 @@
 
   <!-- 3. 오늘 현황 -->
   <section class="card">
-    <h2><span class="step">3</span>오늘의 영양 현황 <span class="meta" id="todayLabel"></span></h2>
+    <h2><span class="step">3</span>영양 현황 <span class="meta" id="todayLabel"></span></h2>
+    <div class="datebar">
+      <button class="ghost small" id="prevDay" aria-label="전날">◀</button>
+      <input type="date" id="viewDateInput" aria-label="날짜">
+      <button class="ghost small" id="nextDay" aria-label="다음날">▶</button>
+      <button class="ghost small" id="todayBtn">오늘</button>
+    </div>
     <div id="summary"><div class="empty">먼저 내 정보를 저장하세요.</div></div>
-    <h2 style="margin-top:18px;font-size:14px">오늘 먹은 것</h2>
+    <h2 style="margin-top:18px;font-size:14px">이날 먹은 것</h2>
     <div id="meals"><div class="empty">아직 기록이 없습니다.</div></div>
+  </section>
+
+  <!-- 4. 차트 -->
+  <section class="card">
+    <h2><span class="step">4</span>한눈에 보기</h2>
+    <div class="meta" style="margin-bottom:6px">목표(상한) 대비 섭취율 — 점선이 100%</div>
+    <div class="chartbox"><canvas id="pctChart"></canvas></div>
+    <div class="meta" style="margin:18px 0 6px">최근 7일 열량 (막대: 섭취, 점선: 목표)</div>
+    <div class="chartbox"><canvas id="histChart"></canvas></div>
   </section>
 </div>
 
+<script src="/vendor/zxing.min.js"></script>
+<script src="/vendor/chart.umd.js"></script>
 <script>
 const FOOD = "/api/food", NUT = "/api/nutrition";
 const $ = (id) => document.getElementById(id);
@@ -157,9 +203,17 @@ const LABELS = {
   calories:["열량","kcal"], carbs_g:["탄수화물","g"], protein_g:["단백질","g"],
   fat_g:["지방","g"], sugar_g:["당류","g"], sodium_mg:["나트륨","mg"]
 };
+const FIELD_KO = { pin: "PIN(숫자 4~6자리)", name: "이름", age: "나이", height_cm: "키", weight_kg: "몸무게" };
 let userId = null;
+let userName = "";
 let ocrUsed = false;
 let currentBarcode = "";
+const todayKST = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
+function addDays(s, n) {
+  const d = new Date(s + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10);
+}
+let viewDate = todayKST();
+let refreshToken = 0;
 
 try { userId = localStorage.getItem("nc_user_id"); } catch (e) {}
 
@@ -189,51 +243,98 @@ async function api(url, opts) {
 }
 const detailOf = (r) => {
   const d = r.data && (r.data.detail || r.data.message);
-  if (Array.isArray(d)) return "입력값을 확인해 주세요: " + d.map((x) => x.loc.slice(-1)[0]).join(", ");
+  if (Array.isArray(d)) return "입력값을 확인해 주세요: " + d.map((x) => FIELD_KO[x.loc.slice(-1)[0]] || x.loc.slice(-1)[0]).join(", ");
   return d || "알 수 없는 오류가 발생했습니다.";
 };
 const jsonOpts = (method, body) => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
-/* ---------------- 사용자 ---------------- */
+/* ---------------- 가입 / 로그인 (이름 + PIN) ---------------- */
 function fillUserForm(u) {
+  userName = u.name;
   $("uName").value = u.name; $("uSex").value = u.sex; $("uAge").value = u.age;
   $("uHeight").value = u.height_cm; $("uWeight").value = u.weight_kg;
   $("uActivity").value = u.activity_level; $("uGoal").value = u.goal;
 }
-async function saveUser() {
-  const body = {
+function syncAuthUi() {
+  const on = !!userId;
+  for (const id of ["pinWrap", "loginBtn", "signupBtn", "authHint"]) $(id).classList.toggle("hidden", on);
+  for (const id of ["saveUser", "logoutBtn"]) $(id).classList.toggle("hidden", !on);
+  $("whoami").textContent = on ? `${userName}님으로 로그인되어 있어요.` : "로그인하거나 새로 가입해 주세요.";
+}
+function readProfile() {
+  return {
     name: $("uName").value.trim(), sex: $("uSex").value, age: +$("uAge").value,
     height_cm: +$("uHeight").value, weight_kg: +$("uWeight").value,
     activity_level: $("uActivity").value, goal: $("uGoal").value,
   };
-  if (!body.name) return show("userMsg", "이름을 입력해 주세요.", true);
-  const r = userId ? await api(`${NUT}/users/${userId}`, jsonOpts("PUT", body))
-                   : await api(`${NUT}/users`, jsonOpts("POST", body));
-  if (!r.ok) return show("userMsg", detailOf(r), true);
+}
+function afterAuth(r, msg) {
   userId = String(r.data.user.id);
   try { localStorage.setItem("nc_user_id", userId); } catch (e) {}
-  show("userMsg", "저장했습니다. 하루 목표가 계산되었어요.");
-  refresh();
+  fillUserForm(r.data.user); $("uPin").value = "";
+  syncAuthUi(); show("userMsg", msg); viewDate = todayKST(); refresh();
 }
-function newUser() {
-  userId = null;
+async function login() {
+  const name = $("uName").value.trim(), pin = $("uPin").value.trim();
+  if (!name || !pin) return show("userMsg", "이름과 PIN을 입력해 주세요.", true);
+  const r = await api(`${NUT}/auth/login`, jsonOpts("POST", { name, pin }));
+  if (!r.ok) return show("userMsg", detailOf(r), true);
+  afterAuth(r, `${r.data.user.name}님, 다시 만나서 반가워요.`);
+}
+async function signup() {
+  const body = { ...readProfile(), pin: $("uPin").value.trim() };
+  if (!body.name) return show("userMsg", "이름을 입력해 주세요.", true);
+  if (!/^\d{4,6}$/.test(body.pin)) return show("userMsg", "PIN은 숫자 4~6자리로 정해 주세요.", true);
+  const r = await api(`${NUT}/auth/signup`, jsonOpts("POST", body));
+  if (!r.ok) return show("userMsg", detailOf(r), true);
+  afterAuth(r, "가입했어요. 하루 목표가 계산되었어요.");
+}
+async function saveUser() {
+  const body = readProfile();
+  if (!body.name) return show("userMsg", "이름을 입력해 주세요.", true);
+  const r = await api(`${NUT}/users/${userId}`, jsonOpts("PUT", body));
+  if (!r.ok) return show("userMsg", detailOf(r), true);
+  userName = r.data.user.name; syncAuthUi();
+  show("userMsg", "저장했어요. 하루 목표를 다시 계산했어요."); refresh();
+}
+function logout() {
+  userId = null; userName = "";
   try { localStorage.removeItem("nc_user_id"); } catch (e) {}
-  ["uName","uAge","uHeight","uWeight"].forEach((i) => ($(i).value = ""));
-  hide("userMsg"); refresh();
+  ["uName", "uAge", "uHeight", "uWeight", "uPin"].forEach((i) => ($(i).value = ""));
+  hide("userMsg"); resetFoodPanels(); syncAuthUi(); refresh();
 }
 
-/* ---------------- 오늘 현황 ---------------- */
+/* ---------------- 영양 현황 ---------------- */
+function syncDateUi() {
+  const isToday = viewDate === todayKST();
+  $("viewDateInput").value = viewDate; $("viewDateInput").max = todayKST();
+  $("nextDay").disabled = isToday;
+  const when = isToday ? "오늘" : viewDate;
+  $("addMeal").textContent = `${when} 먹은 것으로 기록`;
+  $("saveFood").textContent = `저장하고 ${when} 기록에 추가`;
+}
+function setViewDate(d) {
+  if (!d) return;
+  if (d > todayKST()) d = todayKST();
+  viewDate = d; syncDateUi(); refresh();
+}
+
 async function refresh() {
+  syncDateUi();
+  const token = ++refreshToken;
   if (!userId) {
     $("summary").replaceChildren(el("div", { class: "empty", text: "먼저 내 정보를 저장하세요." }));
     $("meals").replaceChildren(el("div", { class: "empty", text: "아직 기록이 없습니다." }));
     $("todayLabel").textContent = "";
+    drawPct(null); drawHistory([], [], []);
     return;
   }
-  const [s, m] = await Promise.all([api(`${NUT}/users/${userId}/summary`), api(`${NUT}/users/${userId}/meals`)]);
-  if (s.status === 404) { newUser(); return show("userMsg", "저장된 사용자 정보를 찾지 못해 새로 시작합니다.", true); }
+  const d = viewDate;
+  const [s, m] = await Promise.all([api(`${NUT}/users/${userId}/summary?date=${d}`), api(`${NUT}/users/${userId}/meals?date=${d}`)]);
+  if (token !== refreshToken) return;
+  if (s.status === 404) { logout(); return show("userMsg", "저장된 사용자 정보를 찾지 못했어요. 다시 로그인해 주세요.", true); }
   if (!s.ok) return;
-  $("todayLabel").textContent = s.data.date;
+  $("todayLabel").textContent = d === todayKST() ? "(오늘)" : `(${d})`;
 
   const box = el("div");
   for (const [key, n] of Object.entries(s.data.nutrients)) {
@@ -246,7 +347,7 @@ async function refresh() {
       if (n.remaining < 0) { remText = `상한을 ${fmt(-n.remaining)}${unit} 넘었어요`; remCls += " over"; }
       else remText = `앞으로 ${fmt(n.remaining)}${unit}까지 먹어도 돼요`;
     } else {
-      remText = n.remaining > 0 ? `앞으로 ${fmt(n.remaining)}${unit} 더 먹어야 해요` : "오늘 목표를 채웠어요";
+      remText = n.remaining > 0 ? `앞으로 ${fmt(n.remaining)}${unit} 더 먹어야 해요` : "목표를 채웠어요";
     }
     box.append(el("div", { class: "nutri" },
       el("div", { class: "top" },
@@ -256,15 +357,84 @@ async function refresh() {
       el("div", { class: remCls, text: remText })));
   }
   $("summary").replaceChildren(box);
+  drawPct(s.data.nutrients);
 
   const list = m.ok ? m.data.meals : [];
-  if (!list.length) return $("meals").replaceChildren(el("div", { class: "empty", text: "아직 기록이 없습니다." }));
-  $("meals").replaceChildren(...list.map((x) => {
+  if (!list.length) $("meals").replaceChildren(el("div", { class: "empty", text: "이 날은 기록이 없습니다." }));
+  else $("meals").replaceChildren(...list.map((x) => {
     const del = el("button", { class: "ghost small", text: "삭제" });
     del.onclick = async () => { await api(`${NUT}/meals/${x.id}`, { method: "DELETE" }); refresh(); };
     return el("div", { class: "meal" },
       el("span", { text: `${x.name} × ${fmt(x.servings)}  ·  ${fmt(x.calories)} kcal` }), del);
   }));
+  loadHistory(token);
+}
+
+/* ---------------- 차트 (Chart.js) ---------------- */
+let pctChart = null, histChart = null;
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function chartBase() {
+  Chart.defaults.color = css("--muted");
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  Chart.defaults.borderColor = css("--line");
+}
+function drawPct(nutrients) {
+  if (!window.Chart) return;
+  if (pctChart) { pctChart.destroy(); pctChart = null; }
+  if (!nutrients) return;
+  chartBase();
+  const keys = Object.keys(nutrients);
+  const pcts = keys.map((k) => nutrients[k].target ? Math.round((nutrients[k].consumed / nutrients[k].target) * 100) : 0);
+  const colors = keys.map((k, i) => {
+    if (nutrients[k].kind === "limit") return pcts[i] >= 100 ? css("--over") : pcts[i] >= 80 ? css("--warn") : css("--accent");
+    return css("--accent");
+  });
+  const line100 = { id: "line100", afterDatasetsDraw(c) {
+    const x = c.scales.x.getPixelForValue(100), a = c.chartArea, g = c.ctx;
+    g.save(); g.strokeStyle = css("--muted"); g.setLineDash([5, 4]); g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(x, a.top); g.lineTo(x, a.bottom); g.stroke(); g.restore();
+  } };
+  pctChart = new Chart($("pctChart"), {
+    type: "bar",
+    data: { labels: keys.map((k) => LABELS[k][0]),
+            datasets: [{ data: pcts, backgroundColor: colors, borderRadius: 6, maxBarThickness: 26 }] },
+    options: {
+      indexAxis: "y", responsive: true, maintainAspectRatio: false, animation: { duration: 400 },
+      scales: { x: { min: 0, suggestedMax: Math.max(120, Math.max(...pcts) + 10), ticks: { callback: (v) => v + "%" } },
+                y: { grid: { display: false } } },
+      plugins: { legend: { display: false },
+        tooltip: { callbacks: { label: (ctx) => {
+          const n = nutrients[keys[ctx.dataIndex]], u = LABELS[keys[ctx.dataIndex]][1];
+          return `${ctx.parsed.x}%  (${fmt(n.consumed)} / ${fmt(n.target)} ${u})`; } } } },
+    },
+    plugins: [line100],
+  });
+}
+function drawHistory(days, eaten, target) {
+  if (!window.Chart) return;
+  if (histChart) { histChart.destroy(); histChart = null; }
+  if (!days.length) return;
+  chartBase();
+  const bar = eaten.map((v, i) => (target[i] && v > target[i] * 1.1 ? css("--warn") : css("--accent")));
+  histChart = new Chart($("histChart"), {
+    data: { labels: days.map((d) => `${+d.slice(5, 7)}/${+d.slice(8, 10)}`),
+      datasets: [
+        { type: "bar", label: "섭취", data: eaten, backgroundColor: bar, borderRadius: 6, maxBarThickness: 34 },
+        { type: "line", label: "목표", data: target, borderColor: css("--muted"), borderDash: [5, 4],
+          pointRadius: 0, borderWidth: 2, fill: false },
+      ] },
+    options: { responsive: true, maintainAspectRatio: false, animation: { duration: 400 },
+      scales: { y: { beginAtZero: true, ticks: { callback: (v) => v + " kcal" } }, x: { grid: { display: false } } },
+      plugins: { legend: { display: true, labels: { boxWidth: 12 } } } },
+  });
+}
+async function loadHistory(token) {
+  const days = []; for (let i = 6; i >= 0; i--) days.push(addDays(viewDate, -i));
+  const rs = await Promise.all(days.map((d) => api(`${NUT}/users/${userId}/summary?date=${d}`)));
+  if (token !== refreshToken) return;
+  const eaten = rs.map((r) => (r.ok ? Math.round(r.data.nutrients.calories.consumed) : 0));
+  const target = rs.map((r) => (r.ok ? Math.round(r.data.nutrients.calories.target) : null));
+  drawHistory(days, eaten, target);
 }
 
 /* ---------------- 식품 조회 ---------------- */
@@ -272,7 +442,7 @@ function resetFoodPanels() { $("foodBox").className = "hidden"; $("regBox").clas
 
 async function lookup() {
   const code = $("barcode").value.replace(/\s|-/g, "");
-  resetFoodPanels();
+  stopScan(); resetFoodPanels();
   if (!/^\d{6,20}$/.test(code)) return show("lookupMsg", "바코드는 숫자 6~20자리로 입력해 주세요.", true);
   currentBarcode = code;
   show("lookupMsg", "조회 중입니다…");
@@ -289,7 +459,7 @@ async function lookup() {
     show("lookupMsg", "외부 API에 없는 제품이에요. 영양성분표 사진을 올리거나 직접 입력해 등록해 주세요.");
     ocrUsed = false;
     ["rName","rServing","rCal","rCarb","rProt","rFat","rSugar","rNa"].forEach((i) => ($(i).value = ""));
-    $("photo").value = ""; $("regBox").className = "";
+    $("photoCam").value = ""; $("photoFile").value = ""; $("regBox").className = "";
   } else {
     show("lookupMsg", detailOf(r), true);
   }
@@ -297,7 +467,7 @@ async function lookup() {
 
 async function addMeal(barcode, servings) {
   if (!userId) { show("lookupMsg", "먼저 위에서 내 정보를 저장해 주세요.", true); return false; }
-  const r = await api(`${NUT}/users/${userId}/meals`, jsonOpts("POST", { barcode, servings }));
+  const r = await api(`${NUT}/users/${userId}/meals`, jsonOpts("POST", { barcode, servings, date: viewDate }));
   if (!r.ok) { show("lookupMsg", detailOf(r), true); return false; }
   return true;
 }
@@ -312,29 +482,87 @@ function applyDraft(data) {
                              : "다 읽었어요. 포장지와 같은지 확인해 주세요.", miss.length > 0);
 }
 
-async function runOcr() {
-  const file = $("photo").files[0];
-  if (!file) return show("ocrMsg", "사진을 먼저 선택해 주세요.", true);
-  $("runOcr").disabled = true;
+/* 폰 사진은 용량이 커서 올리기 전에 줄입니다 (긴 변 2000px, JPEG) */
+async function shrink(file, max = 2000) {
+  if (!file.type.startsWith("image/") || file.type === "image/gif") return file;
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const sc = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    if (sc === 1 && file.size < 3 * 1024 * 1024) return file;
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise((res) => c.toBlob(res, "image/jpeg", 0.88));
+    return blob ? new File([blob], "label.jpg", { type: "image/jpeg" }) : file;
+  } catch (e) { return file; }
+}
+
+function setPhotoBusy(b) { $("shootBtn").disabled = b; $("albumBtn").disabled = b; }
+
+async function runOcr(file) {
+  if (!file) return;
+  setPhotoBusy(true);
+  show("ocrMsg", "사진을 준비하는 중입니다…");
+  const small = await shrink(file);
   show("ocrMsg", "사진을 올리는 중입니다…");
-  const fd = new FormData(); fd.append("barcode", currentBarcode); fd.append("image", file);
+  const fd = new FormData(); fd.append("barcode", currentBarcode); fd.append("image", small, small.name || "label.jpg");
   const r = await api(`${FOOD}/ocr/jobs`, { method: "POST", body: fd });
-  if (!r.ok) { $("runOcr").disabled = false; return show("ocrMsg", detailOf(r), true); }
+  if (!r.ok) { setPhotoBusy(false); return show("ocrMsg", detailOf(r), true); }
 
   const jobId = r.data.job_id, started = Date.now();
   while (Date.now() - started < 90000) {
     await new Promise((res) => setTimeout(res, 2000));
     const s = await api(`${FOOD}/ocr/jobs/${jobId}`);
     if (!s.ok) continue;
-    if (s.data.status === "done") { $("runOcr").disabled = false; return applyDraft(s.data); }
+    if (s.data.status === "done") { setPhotoBusy(false); return applyDraft(s.data); }
     if (s.data.status === "failed") {
-      $("runOcr").disabled = false;
+      setPhotoBusy(false);
       return show("ocrMsg", `사진을 읽지 못했어요. 아래에 직접 입력해 주세요.${s.data.error ? " (" + s.data.error + ")" : ""}`, true);
     }
     show("ocrMsg", s.data.status === "processing" ? "사진을 분석하고 있어요…" : "접수됐어요. 차례를 기다리는 중이에요…");
   }
-  $("runOcr").disabled = false;
+  setPhotoBusy(false);
   show("ocrMsg", "시간이 오래 걸리고 있어요. 잠시 후 다시 시도하거나 직접 입력해 주세요.", true);
+}
+
+/* ---------------- 카메라 바코드 스캔 (ZXing) ---------------- */
+let reader = null;
+function stopScan() {
+  if (reader) { try { reader.reset(); } catch (e) {} reader = null; }
+  $("scanBox").className = "scan hidden";
+}
+function scanError(e) {
+  const n = e && e.name;
+  if (n === "NotAllowedError" || n === "SecurityError") return "카메라 사용이 허용되지 않았어요. 주소창의 자물쇠 아이콘에서 카메라를 허용한 뒤 다시 눌러 주세요. 번호를 직접 입력해도 돼요.";
+  if (n === "NotFoundError" || n === "OverconstrainedError") return "사용할 수 있는 카메라를 찾지 못했어요. 번호를 직접 입력해 주세요.";
+  if (n === "NotReadableError") return "다른 앱이 카메라를 쓰고 있는 것 같아요. 닫고 다시 시도해 주세요.";
+  return "카메라를 켜지 못했어요. 번호를 직접 입력해 주세요.";
+}
+async function startScan() {
+  if (!window.ZXing) return show("lookupMsg", "스캐너를 불러오지 못했어요. 번호를 직접 입력해 주세요.", true);
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+    return show("lookupMsg", "카메라는 https 주소(또는 localhost)에서만 쓸 수 있어요. 번호를 직접 입력해 주세요.", true);
+  stopScan(); resetFoodPanels(); hide("lookupMsg");
+  $("scanHint").textContent = "카메라를 켜는 중…";
+  $("scanBox").className = "scan";
+  const Z = window.ZXing, hints = new Map();
+  hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E]);
+  const rd = new Z.BrowserMultiFormatReader(hints, 250);
+  reader = rd;
+  try {
+    await rd.decodeFromConstraints(
+      { video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } } },
+      "scanVideo",
+      (result) => {
+        if (!result || reader !== rd) return;
+        const code = result.getText();
+        if (navigator.vibrate) navigator.vibrate(80);
+        stopScan(); $("barcode").value = code; lookup();
+      });
+    if (reader === rd) $("scanHint").textContent = "바코드를 화면 가운데 선에 맞춰 주세요.";
+  } catch (e) {
+    stopScan(); show("lookupMsg", scanError(e), true);
+  }
 }
 
 async function saveFood() {
@@ -350,19 +578,33 @@ async function saveFood() {
   const r = await api(`${FOOD}/foods`, jsonOpts("POST", body));
   if (!r.ok) return show("ocrMsg", detailOf(r), true);
   if (!(await addMeal(currentBarcode, +$("rServings").value || 1))) return;
-  resetFoodPanels(); show("lookupMsg", `'${name}'을(를) 저장하고 오늘 기록에 추가했어요.`);
+  resetFoodPanels(); show("lookupMsg", `'${name}'을(를) 저장하고 기록에 추가했어요.`);
   $("barcode").value = ""; refresh();
 }
 
 $("saveUser").onclick = saveUser;
-$("newUser").onclick = newUser;
+$("loginBtn").onclick = login;
+$("signupBtn").onclick = signup;
+$("logoutBtn").onclick = logout;
+$("uPin").addEventListener("keydown", (e) => { if (e.key === "Enter") login(); });
 $("lookup").onclick = lookup;
 $("barcode").addEventListener("keydown", (e) => { if (e.key === "Enter") lookup(); });
-$("runOcr").onclick = runOcr;
+$("scanBtn").onclick = startScan;
+$("scanStop").onclick = stopScan;
+window.addEventListener("pagehide", stopScan);
+$("shootBtn").onclick = () => $("photoCam").click();
+$("albumBtn").onclick = () => $("photoFile").click();
+for (const id of ["photoCam", "photoFile"]) {
+  $(id).addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; runOcr(f); });
+}
+$("prevDay").onclick = () => setViewDate(addDays(viewDate, -1));
+$("nextDay").onclick = () => setViewDate(addDays(viewDate, 1));
+$("todayBtn").onclick = () => setViewDate(todayKST());
+$("viewDateInput").addEventListener("change", (e) => setViewDate(e.target.value));
 $("saveFood").onclick = saveFood;
 $("addMeal").onclick = async () => {
   if (await addMeal(currentBarcode, +$("servings").value || 1)) {
-    resetFoodPanels(); show("lookupMsg", "오늘 기록에 추가했어요."); $("barcode").value = ""; refresh();
+    resetFoodPanels(); show("lookupMsg", "기록에 추가했어요."); $("barcode").value = ""; refresh();
   }
 };
 
@@ -371,6 +613,7 @@ $("addMeal").onclick = async () => {
     const r = await api(`${NUT}/users/${userId}`);
     if (r.ok) fillUserForm(r.data.user); else { userId = null; }
   }
+  syncAuthUi();
   refresh();
 })();
 </script>

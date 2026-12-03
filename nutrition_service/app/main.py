@@ -1,4 +1,7 @@
+import hashlib
+import hmac
 import os
+import secrets
 from contextlib import contextmanager, asynccontextmanager
 from datetime import date as Date, datetime, timedelta, timezone
 from typing import Literal, Optional
@@ -25,6 +28,10 @@ CREATE TABLE IF NOT EXISTS users (
     goal            TEXT NOT NULL,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- 로그인용 컬럼 (이미 있는 DB에도 안전하게 추가)
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_hash     TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS fail_count   INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS meal_logs (
     id          SERIAL PRIMARY KEY,
     user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -52,6 +59,12 @@ def db():
 async def lifespan(app: FastAPI):
     with db() as cur:
         cur.execute(SCHEMA)
+    # 이름 중복 방지(대소문자 무시). 이미 중복된 이름이 있으면 건너뛰고 서비스는 계속 뜬다.
+    try:
+        with db() as cur:
+            cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_users_name ON users (lower(name))")
+    except Exception as e:
+        print(f"[warn] 이름 유일 인덱스를 만들지 못했습니다(중복 이름 존재?): {e}", flush=True)
     yield
 
 
@@ -70,6 +83,36 @@ class UserIn(BaseModel):
     weight_kg: float = Field(ge=30, le=250)
     activity_level: Literal["sedentary", "light", "moderate", "active"] = "light"
     goal: Literal["diet", "maintain", "bulk"] = "maintain"
+
+
+class SignupIn(UserIn):
+    pin: str = Field(pattern=r"^\d{4,6}$", description="숫자 4~6자리")
+
+
+class LoginIn(BaseModel):
+    name: str = Field(min_length=1, max_length=50)
+    pin: str = Field(pattern=r"^\d{4,6}$")
+
+
+MAX_FAILS = 5
+LOCK_SECONDS = 60
+
+
+def hash_pin(pin: str) -> str:
+    salt = secrets.token_hex(16)
+    h = hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(salt), 200_000)
+    return f"{salt}${h.hex()}"
+
+
+def check_pin(pin: str, stored: str) -> bool:
+    salt, h = stored.split("$", 1)
+    cand = hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(salt), 200_000).hex()
+    return hmac.compare_digest(cand, h)
+
+
+def public(user: dict) -> dict:
+    """화면으로 내보낼 때 PIN 관련 값은 절대 포함하지 않는다."""
+    return {k: v for k, v in user.items() if k not in ("pin_hash", "fail_count", "locked_until")}
 
 
 class MealIn(BaseModel):
@@ -117,14 +160,14 @@ def create_user(u: UserIn):
             u.model_dump(),
         )
         user = cur.fetchone()
-    return {"user": user, "targets": targets_of(user)}
+    return {"user": public(user), "targets": targets_of(user)}
 
 
 @app.get("/users/{user_id}")
 def get_user(user_id: int):
     with db() as cur:
         user = get_user_or_404(cur, user_id)
-    return {"user": user, "targets": targets_of(user)}
+    return {"user": public(user), "targets": targets_of(user)}
 
 
 @app.put("/users/{user_id}")
@@ -138,7 +181,58 @@ def update_user(user_id: int, u: UserIn):
             {**u.model_dump(), "id": user_id},
         )
         user = cur.fetchone()
-    return {"user": user, "targets": targets_of(user)}
+    return {"user": public(user), "targets": targets_of(user)}
+
+
+# ---------------- 가입 / 로그인 (이름 + PIN) ----------------
+@app.post("/auth/signup", status_code=201)
+def signup(u: SignupIn):
+    data = u.model_dump()
+    pin = data.pop("pin")
+    with db() as cur:
+        cur.execute("SELECT 1 FROM users WHERE lower(name) = lower(%s)", (data["name"],))
+        if cur.fetchone():
+            raise HTTPException(status_code=409, detail="이미 있는 이름이에요. 로그인하거나 다른 이름을 써 주세요")
+        cur.execute(
+            """INSERT INTO users (name, sex, age, height_cm, weight_kg, activity_level, goal, pin_hash)
+               VALUES (%(name)s, %(sex)s, %(age)s, %(height_cm)s, %(weight_kg)s,
+                       %(activity_level)s, %(goal)s, %(pin_hash)s) RETURNING *""",
+            {**data, "pin_hash": hash_pin(pin)},
+        )
+        user = cur.fetchone()
+    return {"user": public(user), "targets": targets_of(user)}
+
+
+@app.post("/auth/login")
+def login(body: LoginIn):
+    outcome, user = "ok", None
+    with db() as cur:
+        cur.execute("SELECT * FROM users WHERE lower(name) = lower(%s)", (body.name,))
+        user = cur.fetchone()
+        if not user:
+            outcome = "bad"
+        elif user["locked_until"] and user["locked_until"] > datetime.now(timezone.utc):
+            outcome = "locked"
+        elif user["pin_hash"] is None:
+            # PIN이 없던 예전 계정: 처음 로그인할 때 입력한 PIN이 그 계정의 PIN이 된다
+            cur.execute("UPDATE users SET pin_hash=%s, fail_count=0, locked_until=NULL WHERE id=%s",
+                        (hash_pin(body.pin), user["id"]))
+        elif check_pin(body.pin, user["pin_hash"]):
+            cur.execute("UPDATE users SET fail_count=0, locked_until=NULL WHERE id=%s", (user["id"],))
+        else:
+            fails = user["fail_count"] + 1
+            if fails >= MAX_FAILS:
+                cur.execute("UPDATE users SET fail_count=0, locked_until=now() + %s * interval '1 second' WHERE id=%s",
+                            (LOCK_SECONDS, user["id"]))
+            else:
+                cur.execute("UPDATE users SET fail_count=%s WHERE id=%s", (fails, user["id"]))
+            outcome = "bad"
+    # (예외는 DB 커밋이 끝난 뒤에 던진다: 실패 횟수가 롤백되면 잠금이 동작하지 않는다)
+    if outcome == "locked":
+        raise HTTPException(status_code=429, detail="로그인을 여러 번 틀렸어요. 1분 뒤에 다시 시도해 주세요")
+    if outcome == "bad":
+        raise HTTPException(status_code=401, detail="이름 또는 PIN이 맞지 않아요")
+    return {"user": public(user), "targets": targets_of(user)}
 
 
 # ---------------- 식단 기록 ----------------
@@ -217,3 +311,4 @@ def summary(user_id: int, date: Optional[Date] = None):
         }
     return {"date": day, "user": user["name"], "goal": user["goal"],
             "meal_count": consumed["meal_count"], "nutrients": nutrients}
+
